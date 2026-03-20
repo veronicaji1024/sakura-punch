@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>Sakura Punch V7 - Text Mirror Fix</title>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        /* --- 样式部分 --- */
+        :root { --sakura-light: #ffe6eb; --sakura-dark: #ff9eb5; --cream: #fffdd0; --border-color: #000; }
+        body {
+            margin: 0;
+            background-color: #cceeff; 
+            background-image: linear-gradient(to bottom, #cceeff 60%, #ccffcc 60%);
+            font-family: 'Press Start 2P', cursive;
+            display: flex; justify-content: center; align-items: center;
+            height: 100vh; overflow: hidden; image-rendering: pixelated;
+        }
+        .main-window {
+            width: 900px; height: 650px; background-color: var(--cream);
+            border: 4px solid var(--border-color); box-shadow: 12px 12px 0px rgba(0,0,0,0.2);
+            display: flex; flex-direction: column;
+        }
+        .title-bar {
+            height: 40px; background-color: var(--cream); border-bottom: 4px solid var(--border-color);
+            display: flex; align-items: center; justify-content: center; padding: 0 15px; font-size: 14px; position: relative;
+        }
+        .title-bar::before { content: '○○'; position: absolute; left: 15px; letter-spacing: -2px; }
+        .content-area { flex: 1; display: flex; padding: 15px; gap: 15px; }
+        .left-panel { flex: 3; border: 4px solid var(--border-color); background-color: #fff; position: relative; cursor: none; }
+        
+        /* 【关键】保留这个CSS翻转，保证摄像头镜像体验 */
+        canvas#game-canvas { width: 100%; height: 100%; display: block; transform: scaleX(-1); }
+        
+        .right-panel {
+            flex: 1; border: 4px solid var(--border-color); background-color: #eee;
+            padding: 10px; display: flex; flex-direction: column; gap: 10px;
+        }
+        .tool-title { text-align: center; font-size: 10px; margin-bottom: 5px; }
+        .tool-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .tool-item {
+            aspect-ratio: 1; background: #fff; border: 3px solid var(--border-color);
+            display: flex; justify-content: center; align-items: center; cursor: pointer; position: relative;
+        }
+        .tool-item.selected { background: var(--cream); box-shadow: inset 3px 3px 0px rgba(0,0,0,0.2); }
+        .tool-item.selected::after { content: '✔'; position: absolute; top: 2px; right: 2px; font-size: 10px; color: red; }
+        .tool-icon { width: 80%; height: 80%; object-fit: contain; image-rendering: pixelated; }
+        .debug-window {
+            position: absolute; bottom: 20px; right: 20px; width: 200px;
+            background-color: #000; border: 4px solid #fff; z-index: 200; display: flex; flex-direction: column;
+        }
+        .debug-title { background: #555; color: #fff; padding: 5px; font-size: 8px; text-align: center; }
+        #debug-canvas { display: block; width: 100%; }
+        
+        .input_video, #temp-character-img, #weapon-fist-img, #pain-character-img { display: none; }
+        #loading { 
+            position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); 
+            background: var(--cream); padding: 20px; border: 4px solid var(--border-color); 
+            z-index: 999; text-align: center; font-size: 12px;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="loading">Loading Assets...<br>请确保文件夹里有 trump_pixel_pain.png</div>
+
+    <video class="input_video"></video>
+    
+    <img id="temp-character-img" src="trump_pixel.png" onerror="this.src='https://via.placeholder.com/150/000000/FFFFFF?text=NORMAL'" />
+    <img id="pain-character-img" src="trump_pixel_pain.png" onerror="this.src='https://via.placeholder.com/150/FF0000/FFFFFF?text=PAIN'" />
+    <img id="weapon-fist-img" src="pixel_fist_demo.png" onerror="this.src='https://via.placeholder.com/150/0000FF/FFFFFF?text=FIST'" />
+
+    <div class="main-window">
+        <div class="title-bar">Sakura Paint - Untitled</div>
+        <div class="content-area">
+            <div class="left-panel">
+                <canvas id="game-canvas" width="640" height="480"></canvas>
+            </div>
+            <div class="right-panel">
+                <div class="tool-title">TOOLS</div>
+                <div class="tool-grid">
+                    <div class="tool-item selected">
+                        <img src="pixel_fist_demo.png" class="tool-icon">
+                    </div>
+                    <div class="tool-item" style="opacity: 0.5;">?</div>
+                    <div class="tool-item" style="opacity: 0.5;">?</div>
+                    <div class="tool-item" style="opacity: 0.5;">?</div>
+                </div>
+                 <div class="tool-title" style="margin-top: 20px;">STATUS</div>
+                 <div id="status-text" style="font-size: 8px; text-align: center;">Initializing...</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="debug-window">
+        <div class="debug-title">CAMERA FEED</div>
+        <canvas id="debug-canvas" width="200" height="150"></canvas>
+    </div>
+
+    <script>
+        const videoElement = document.getElementsByClassName('input_video')[0];
+        const gameCanvas = document.getElementById('game-canvas');
+        const gameCtx = gameCanvas.getContext('2d');
+        const debugCanvas = document.getElementById('debug-canvas');
+        const debugCtx = debugCanvas.getContext('2d');
+        const loadingText = document.getElementById('loading');
+        const statusText = document.getElementById('status-text');
+        
+        const normalImg = document.getElementById('temp-character-img');
+        const painImg = document.getElementById('pain-character-img');
+        const weaponFistImg = document.getElementById('weapon-fist-img');
+
+        // Debug窗口也需要镜像处理
+        debugCtx.translate(debugCanvas.width, 0);
+        debugCtx.scale(-1, 1);
+
+        let gameState = {
+            hp: 100, isDead: false,
+            lastHitTime: 0,
+            shakeX: 0, shakeY: 0,
+            isHitFrame: false, 
+            lastMoveTime: 0
+        };
+
+        let charState = { 
+            x: 320, y: 240, width: 150, height: 150, 
+            targetX: 320, targetY: 240 
+        };
+
+        let bubbleText = "I am Trump, and ready to be punched";
+        let winText = "You win! Do you feel any better?";
+
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+        hands.onResults(onResults);
+
+        function onResults(results) {
+            loadingText.style.display = 'none';
+            debugCtx.drawImage(results.image, 0, 0, debugCanvas.width, debugCanvas.height);
+
+            updateCharacterLogic();
+
+            gameCtx.save();
+            gameCtx.fillStyle = '#fff';
+            gameCtx.fillRect(0, 0, gameCanvas.width, gameCanvas.height);
+
+            if (!gameState.isDead) {
+                // 绘制人物和头顶文字
+                drawCharacter();
+            } else {
+                // 绘制胜利文字
+                drawSpeechBubble(gameCanvas.width / 2, gameCanvas.height / 2, winText);
+            }
+
+            handleHandGestures(results);
+            gameCtx.restore();
+        }
+
+        function updateCharacterLogic() {
+            if (gameState.isDead) return;
+            const now = Date.now();
+
+            if (gameState.shakeX !== 0) {
+                 gameState.shakeX *= 0.8; gameState.shakeY *= 0.8;
+                 if(Math.abs(gameState.shakeX) < 1) gameState.shakeX = 0;
+            }
+
+            if (now - gameState.lastMoveTime > 1500) {
+                gameState.lastMoveTime = now;
+                const margin = 100;
+                charState.targetX = margin + Math.random() * (gameCanvas.width - margin*2);
+                charState.targetY = margin + Math.random() * (gameCanvas.height - margin*2);
+            }
+            charState.x += (charState.targetX - charState.x) * 0.1;
+            charState.y += (charState.targetY - charState.y) * 0.1;
+        }
+
+        function drawCharacter() {
+            const drawX = charState.x - charState.width/2 + gameState.shakeX;
+            const drawY = charState.y - charState.height/2 + gameState.shakeY;
+
+            gameCtx.save();
+            let currentImageToDraw = normalImg; 
+            
+            if (gameState.isHitFrame) {
+                if (painImg.complete && painImg.naturalHeight !== 0) {
+                    currentImageToDraw = painImg;
+                }
+                gameCtx.filter = 'sepia(0.5) saturate(3) hue-rotate(-30deg)'; 
+            }
+
+            gameCtx.drawImage(currentImageToDraw, drawX, drawY, charState.width, charState.height);
+            gameCtx.restore();
+
+            drawHPBar(drawX, drawY);
+            // 绘制气泡
+            drawSpeechBubble(drawX + charState.width/2, drawY - 40, bubbleText);
+        }
+        
+        function drawHPBar(x, y) {
+             gameCtx.fillStyle = "#000"; gameCtx.fillRect(x, y - 25, charState.width, 8);
+             gameCtx.fillStyle = "#ff3333"; gameCtx.fillRect(x + 2, y - 23, (charState.width -4) * (gameState.hp/100), 4);
+        }
+
+        // --- 核心修复：文字反向镜像 ---
+        function drawSpeechBubble(x, y, text) {
+            gameCtx.save();
+            
+            // 1. 移动到文字应该出现的位置
+            gameCtx.translate(x, y);
+            
+            // 2. 【核心修复】在这里水平翻转一次！
+            // 这样画出来的字是“反”的，但是被CSS再翻转一次后，用户看到的就变正了。
+            gameCtx.scale(-1, 1);
+            
+            gameCtx.font = "10px 'Press Start 2P'"; 
+            gameCtx.textAlign = "center"; 
+            
+            const textMetrics = gameCtx.measureText(text);
+            const rectWidth = textMetrics.width + 20; 
+            const rectHeight = 30;
+            
+            gameCtx.fillStyle = "#fff"; 
+            gameCtx.strokeStyle = "#000"; 
+            gameCtx.lineWidth = 3;
+            
+            // 注意：因为scale(-1, 1)了，坐标系被翻转了。
+            // 绘制在(0,0)处即可，translate已经帮我们定位了。
+            gameCtx.fillRect(-rectWidth/2, -rectHeight, rectWidth, rectHeight);
+            gameCtx.strokeRect(-rectWidth/2, -rectHeight, rectWidth, rectHeight);
+            
+            gameCtx.fillStyle = "#000"; 
+            gameCtx.fillText(text, 0, -rectHeight/2 + 5);
+            
+            gameCtx.restore();
+        }
+
+        function handleHandGestures(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                statusText.innerText = "Locked!"; statusText.style.color = "green";
+                for (const landmarks of results.multiHandLandmarks) {
+                    const x = landmarks[8].x * gameCanvas.width;
+                    const y = landmarks[8].y * gameCanvas.height;
+                    drawWeapon(x, y);
+                    if (!gameState.isDead && checkCollision(x, y)) {
+                        triggerHit();
+                    }
+                }
+            } else {
+                statusText.innerText = "Searching..."; statusText.style.color = "black";
+                gameState.isHitFrame = false;
+            }
+        }
+
+        function drawWeapon(x, y) {
+             if (weaponFistImg.complete) {
+                const size = 80;
+                gameCtx.drawImage(weaponFistImg, x - size*0.45, y - size*0.05, size, size);
+            }
+        }
+
+        function checkCollision(handX, handY) {
+            const drawX = charState.x - charState.width/2;
+            const drawY = charState.y - charState.height/2;
+            return (handX > drawX && handX < drawX + charState.width && handY > drawY && handY < drawY + charState.height);
+        }
+
+        function triggerHit() {
+             if (Date.now() - gameState.lastHitTime > 400) {
+                gameState.lastHitTime = Date.now();
+                gameState.hp -= 15;
+                if (gameState.hp < 0) gameState.hp = 0;
+
+                gameState.shakeX = (Math.random() - 0.5) * 60;
+                gameState.shakeY = (Math.random() - 0.5) * 60;
+                
+                gameState.isHitFrame = true;
+                setTimeout(() => { gameState.isHitFrame = false; }, 150);
+
+                if (gameState.hp <= 0) triggerDeath();
+            }
+        }
+
+        function triggerDeath() {
+            gameState.isDead = true;
+        }
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => { await hands.send({image: videoElement}); },
+            width: 640, height: 480
+        });
+        camera.start();
+    </script>
+</body>
+</html>
